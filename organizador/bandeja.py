@@ -38,7 +38,7 @@ class Bandeja:
     def __init__(self, app):
         self.app = app
         a = app
-        self.estado = {'pendientes': 'Pendientes', 'revision': 'Revisión semanal', 'borrados': '',
+        self.estado = {'pendientes': 'Pendientes', 'revision': 'Revisión semanal', 'borrados': '', 'vaciados': '',
                        'texto': 'Arrancando…', 'pausado': False}
         self._pedido = threading.Event()
         self._dibujo = None                          # (pausado, hay pendientes) del icono que se ve
@@ -53,6 +53,7 @@ class Bandeja:
             M(e('revision'), lambda: a.en_ui(a.abrir_revision)),
             M('Sincronizar ahora', lambda: a.sincronizar_ahora()),
             M(e('borrados'), lambda: a.en_ui(a.abrir_borrados), visible=lambda i: bool(self.estado['borrados'])),
+            M(e('vaciados'), lambda: a.en_ui(a.abrir_vaciados), visible=lambda i: bool(self.estado['vaciados'])),
             pystray.Menu.SEPARATOR,
             M(e('texto'), None, enabled=False),
             M('Pausar', pystray.Menu(
@@ -90,9 +91,10 @@ class Bandeja:
         n = len(filas)
         avisos = sum(1 for _, _, quedan in filas if quedan <= a.cfg.dias_aviso * 86400)
         pausado = a.pausado()
-        retenidos = len(a.sincro_retenidos)
+        retenidos, vaciados = len(a.sincro_retenidos), len(a.sincro_vaciados)
         estado = {'pendientes': f'Pendientes ({n})', 'revision': f'Revisión semanal ({a.n_revision()})',
                   'borrados': f'Borrados por confirmar ({retenidos})' if retenidos else '',
+                  'vaciados': f'Archivos vacíos por confirmar ({vaciados})' if vaciados else '',
                   'texto': a.texto_estado(), 'pausado': pausado}
         titulo = 'Organizador del PC' + (' · en pausa' if pausado else '') + \
             (f' · {n} pendiente{"s" if n != 1 else ""}' if n else '') + \

@@ -13,10 +13,65 @@ import time
 import zlib
 
 from . import carpetas as C
-from . import papelera, zips
+from . import papelera, sistema, zips
 from .nombres import clave, ruta_larga
 
 log = logging.getLogger(__name__)
+
+
+class EnUso(OSError):
+    """Otro programa tiene el archivo abierto (el visor de PDF, Word…) y Windows no deja moverlo ni borrarlo."""
+
+    def __init__(self, ruta: str):
+        super().__init__(f'«{os.path.basename(ruta)}» está abierto en otro programa')
+        self.ruta = ruta
+
+
+def _es_en_uso(e: BaseException) -> bool:
+    w = getattr(e, 'winerror', None)
+    # 32/33: uso compartido o bloqueo (os.rename, os.remove); 0x80270027/28: lo mismo, desde la Papelera (Shell)
+    return isinstance(e, EnUso) or (isinstance(w, int) and (w in (32, 33) or w & 0xFFFFFFFF in (0x80270027,
+                                                                                                0x80270028)))
+
+
+def mover(de: str, a: str) -> None:
+    """Mueve un archivo entero o nada.
+
+    En la misma unidad es un renombrado: si el archivo está abierto en otro programa, no se toca nada. (Con
+    shutil.move se copiaba, no se podía borrar el original y quedaba en los dos sitios.) Entre unidades se copia
+    y se borra el original; si algo falla, se quita la copia."""
+    de_l, a_l = ruta_larga(de), ruta_larga(a)
+    try:
+        os.rename(de_l, a_l)
+        return
+    except OSError as e:
+        if getattr(e, 'winerror', None) != 17:            # 17: otra unidad
+            if _es_en_uso(e):
+                raise EnUso(de) from e
+            raise
+    if os.path.isdir(de_l):
+        shutil.move(de_l, a_l)
+        return
+    try:
+        shutil.copy2(de_l, a_l)
+        os.remove(de_l)
+    except OSError as e:
+        try:
+            os.remove(a_l)
+        except OSError:
+            pass
+        if _es_en_uso(e):
+            raise EnUso(de) from e
+        raise
+
+
+def a_papelera(ruta: str) -> float:
+    try:
+        return papelera.enviar(ruta)
+    except OSError as e:
+        if _es_en_uso(e):
+            raise EnUso(ruta) from e
+        raise
 
 
 class Historial:
@@ -141,6 +196,8 @@ class Historial:
 
 
 class Ejecutor:
+    ESPERA_ABIERTO = 3.0           # segundos que se espera a que otro programa suelte un archivo (navegador, antivirus…)
+
     def __init__(self, cfg, historial: Historial, indice, aprendido):
         self.cfg, self.historial, self.indice, self.aprendido = cfg, historial, indice, aprendido
         self._lock = threading.Lock()
@@ -153,11 +210,11 @@ class Ejecutor:
         elif op == 'mover':
             if os.path.exists(ruta_larga(paso['a'])):
                 raise FileExistsError(f'ya existe {paso["a"]}')
-            shutil.move(ruta_larga(paso['de']), ruta_larga(paso['a']))
+            mover(paso['de'], paso['a'])
             self.indice.quitar(paso['de'])
             self.indice.anadir(paso['a'], paso.get('hash'))
         elif op == 'papelera':
-            paso['fecha'] = papelera.enviar(paso['ruta'])
+            paso['fecha'] = a_papelera(paso['ruta'])
             self.indice.quitar(paso['ruta'])
         elif op == 'extraer':
             hechos = paso.setdefault('archivos', [])
@@ -206,7 +263,7 @@ class Ejecutor:
                 destino = f'{base} (deshecho){ext}'
             if os.path.dirname(destino) == os.path.normpath(self.cfg.descargas):
                 self.historial.descarga_nueva(os.path.basename(destino), presentado=True)
-            shutil.move(ruta_larga(paso['a']), ruta_larga(destino))
+            mover(paso['a'], destino)
             self.indice.quitar(paso['a'])
         elif op == 'papelera':
             if os.path.dirname(paso['ruta']) == os.path.normpath(self.cfg.descargas):
@@ -216,13 +273,41 @@ class Ejecutor:
         elif op == 'extraer':
             for ruta in reversed(paso.get('archivos', [])):
                 if os.path.exists(ruta_larga(ruta)):
-                    papelera.enviar(ruta)
+                    a_papelera(ruta)
                     self.indice.quitar(ruta)
             for carpeta in sorted(paso.get('carpetas', []), key=len, reverse=True):
                 try:
                     os.rmdir(ruta_larga(carpeta))
                 except OSError:
                     pass
+
+    @staticmethod
+    def _que_toca(pasos: list[dict], deshacer: bool = False):
+        """Los archivos que la acción (o su «Deshacer») va a mover o mandar a la Papelera."""
+        for p in pasos:
+            if p['op'] == 'mover':
+                yield p['a'] if deshacer else p['de']
+            elif p['op'] == 'papelera' and not deshacer:
+                yield p['ruta']
+            elif p['op'] == 'extraer':
+                yield from (p.get('archivos', []) if deshacer else [p['zip']])
+
+    def _esperar_libres(self, rutas) -> None:
+        """Espera un poco a que otro programa suelte los archivos (el navegador acabando, el antivirus…). Si
+        alguno sigue abierto, EnUso antes de empezar: así no se hace nada que luego haya que deshacer."""
+        rutas = list(rutas)
+        fin = time.monotonic() + self.ESPERA_ABIERTO
+        while (abierto := next((r for r in rutas if sistema.abierto_por_otro(r)), None)) is not None:
+            if time.monotonic() >= fin:
+                raise EnUso(abierto)
+            time.sleep(0.5)
+
+    def _deshacer_hechos(self, hechos: list[dict]) -> None:
+        for paso in reversed(hechos):
+            try:
+                self._deshacer_paso(paso)
+            except Exception:
+                log.exception('No pude deshacer %s', paso)
 
     def _ejecutar(self, tipo: str, descripcion: str, pasos: list[dict]) -> str:
         with self._lock:
@@ -232,16 +317,18 @@ class Ejecutor:
                 return '[Simulación] ' + descripcion
             hechos = []
             try:
+                self._esperar_libres(self._que_toca(pasos))
                 for paso in pasos:
                     self._hacer(paso)
                     hechos.append(paso)
+            except EnUso as e:
+                # No es un fallo: queda todo como estaba y se puede volver a intentar cuando se cierre.
+                log.info('Sin hacer porque %s: %s', e, descripcion)
+                self._deshacer_hechos(hechos)
+                raise
             except Exception as e:
                 log.exception('Falló «%s»; deshago lo hecho', descripcion)
-                for paso in reversed(hechos):
-                    try:
-                        self._deshacer_paso(paso)
-                    except Exception:
-                        log.exception('No pude deshacer %s', paso)
+                self._deshacer_hechos(hechos)
                 self.historial.registrar(tipo, f'{descripcion} — NO SE HIZO: {e}', hechos, 'error')
                 raise
             self.historial.registrar(tipo, descripcion, pasos, 'hecho')
@@ -268,9 +355,9 @@ class Ejecutor:
             descripcion = f'Movido «{os.path.basename(s.archivo)}» → {rel}\\{nombre}{ext}'
         if quitar:
             descripcion += f' (y {len(quitar)} antiguo{"s" if len(quitar) > 1 else ""} a la Papelera)'
+        res = self._ejecutar('mover', descripcion, pasos)
         if os.path.normcase(sugerido) != os.path.normcase(self.cfg.relativa(os.path.join(carpeta, nombre))):
             log.info('Sugerencia cambiada: «%s» → «%s»', sugerido, self.cfg.relativa(os.path.join(carpeta, nombre)))
-        res = self._ejecutar('mover', descripcion, pasos)
         self._aprender(s, carpeta)
         return res
 
@@ -284,11 +371,24 @@ class Ejecutor:
         self._aprender(s, os.path.dirname(ya_estaba))
         return res
 
-    def limpiar_descargas(self, rutas: list[str]) -> str:
-        nombres = ', '.join(f'«{os.path.basename(r)}»' for r in rutas[:4]) + (' y más' if len(rutas) > 4 else '')
-        return self._ejecutar('limpieza', f'Limpieza de Descargas ({self.cfg.dias_descargas:g} días): '
-                                          f'{len(rutas)} a la Papelera — {nombres}',
-                              [{'op': 'papelera', 'ruta': r} for r in rutas])
+    def limpiar_descargas(self, rutas: list[str]) -> list[str]:
+        """A la Papelera. Lo que está abierto en otro programa se queda para la próxima vez (antes, uno abierto
+        dejaba sin limpiar todo lo demás). Devuelve lo que se ha mandado."""
+        rutas = list(rutas)
+        while rutas:
+            nombres = ', '.join(f'«{os.path.basename(r)}»' for r in rutas[:4]) + (' y más' if len(rutas) > 4 else '')
+            try:
+                self._ejecutar('limpieza', f'Limpieza de Descargas ({self.cfg.dias_descargas:g} días): '
+                                           f'{len(rutas)} a la Papelera — {nombres}',
+                               [{'op': 'papelera', 'ruta': r} for r in rutas])
+                return rutas
+            except EnUso as e:
+                quedan = [r for r in rutas if clave(r) != clave(e.ruta)]
+                if len(quedan) == len(rutas):
+                    raise
+                log.info('Limpieza de Descargas: %s; se queda para la próxima vez', e)
+                rutas = quedan
+        return []
 
     def tirar(self, ruta: str, motivo: str) -> str:
         return self._ejecutar('papelera', f'«{self.cfg.relativa(ruta)}» a la Papelera ({motivo})',
@@ -310,6 +410,7 @@ class Ejecutor:
         if estado != 'hecho':
             raise ValueError('esta acción no se puede deshacer')
         with self._lock:
+            self._esperar_libres(self._que_toca(pasos, deshacer=True))     # que no se quede a medias
             for paso in reversed(pasos):
                 self._deshacer_paso(paso)
             self.historial.marcar(id_, 'deshecho')

@@ -7,8 +7,8 @@ from . import carpetas as C
 from . import contenido, zips
 from . import origen as O
 from .huellas import huella
-from .nombres import capitalizar, clave, limpiar_original, nfc, partir_ext, recortar, sanear, sin_tildes
-from .perfil import tokenizar
+from .nombres import capitalizar, clave, limpiar_original, nfc, partir_ext, recortar, sanear, sin_autores, sin_tildes
+from .perfil import STOP, tokenizar
 
 
 def _n(s: str) -> str:
@@ -18,7 +18,7 @@ def _n(s: str) -> str:
 # ── Palabras estables ───────────────────────────────────────────────────────
 # (?![a-z]) en vez de \b: «tema4», «seminari3» también cuentan.
 EXAM_FUERTE = re.compile(r'\b(examen|examens|examenes|exam|exams|parcial|parcials|parciales|midterm|'
-                         r'recuperacio|recuperacion|resit|simulacre|simulacro|extraordinari[ao]?)(?![a-z])')
+                         r'recuperacio|recuperacion|recu|resit|simulacre|simulacro|extraordinari[ao]?)(?![a-z])')
 EXAM_DEBIL = re.compile(r'\b(final|finals|control|test|quiz)(?![a-z])')
 SEMINARIO = re.compile(r'\b(seminari|seminaris|seminario|seminarios|seminar|seminars)(?![a-z])|\bsem\s?\d')
 PRACTICA = re.compile(r'\b(practica|practiques|practicas|lab|labs|laboratori|laboratorio|laboratory|'
@@ -30,6 +30,9 @@ TEORIA_RX = re.compile(r'\b(tema|temes|temas|teoria|apunts|apuntes|transparencie
 
 SOL = re.compile(r'\b(sol|sols|solucio|solucions|solucion|soluciones|solution|solutions|solved|resolt|resolts|'
                  r'resuelto|resueltos|resolucio|resolucion|correccio|correccion|respostes|respuestas|answers)\b')
+# En el texto, solo las palabras claras: «to be solved», «sol·licitud» o «answer the questions» no son soluciones.
+SOL_LINEAS = re.compile(r'\b(solucio|solucions|solucion|soluciones|solution|solutions|resolts|resueltos|'
+                        r'correccio|correccion|respostes|respuestas)\b')
 ENUNC = re.compile(r'\b(enunciat|enunciats|enunciado|enunciados|statement)\b')
 ENTREGA = re.compile(r'\b(entrega|lliurament|submission|entregable)\b')
 
@@ -66,6 +69,17 @@ QUITAR_TITULO = re.compile(r'\b(solucions|soluciones|solutions|enunciat|enunciad
 PALABRAS_SEM = r'seminari|seminario|seminar|sem'
 PALABRAS_PRAC = r'pr[àáa]ctica|pr[àáa]cticas|pr[àáa]ctiques|lab|laboratori|laboratorio|p'
 PALABRAS_TEMA = r'tema|temes|temas|t'
+# Lo que acompaña a un examen sin ser el examen: se queda en Exámenes, pero con su título, no «2026-27 - Final».
+SOBRE_EXAMEN = re.compile(r'\b(instrucci\w*|instruct\w*|guia|guide|manual|normativa|normas|normes|rules|plataforma|'
+                          r'platform|horari\w*|schedule|timetable|calendari\w*|calendar|informacio|informacion|'
+                          r'information)\b')
+TEORIA_SEM = re.compile(r'\b(teoria|theory)\b')
+# Palabras que no describen de qué va un archivo (el tipo, la serie, la semana…): «Exercises week 10».
+NO_DESCRIBEN = re.compile('|'.join(rx.pattern for rx in (EXAM_FUERTE, EXAM_DEBIL, SEMINARIO, PRACTICA, EJERCICIOS,
+                                                         TEORIA_RX, SOL, ENUNC, ENTREGA, CLASE)) +
+                          r'|\b(sessio|sesion|session|week|weeks|setmana|semana|part|parte|bloc|bloque|block|'
+                          r'document|documento|fitxer|archivo|file|def|definitiu|definitivo|draft|borrador|esborrany|'
+                          r'old|antic|antiguo)\b')
 
 
 @dataclass
@@ -148,7 +162,7 @@ def curso_academico(textos: list[str], trimestre: int | None = None, recuperacio
 
 
 def _tipo_examen(t: str) -> str:
-    if re.search(r'\b(recuperacio|recuperacion|resit|extraordinari[ao]?)\b', t):
+    if re.search(r'\b(recuperacio|recuperacion|recu|resit|extraordinari[ao]?)\b', t):
         return 'Recuperación'
     if re.search(r'\b(parcial|parcials|parciales|midterm)\b', t):
         n = re.search(r'\b(?:parcial|midterm)\s*(\d)\b|\b(\d)\s*(?:r|er|o|º|n)?\s*parcial', t)
@@ -166,17 +180,38 @@ def _tipo_examen(t: str) -> str:
     return 'Final'
 
 
+def _raiz(w: str) -> str:
+    """Las 4 primeras letras, sin tildes y con la y como i: «Operating systems» y «Sistemes Operatius» comparten
+    raíces (sist, oper); «Object-Oriented Programming» y «Programació Orientada a Objectes», también."""
+    return sin_tildes(w).lower().replace('y', 'i')[:4]
+
+
+def _cuentan(texto: str) -> list[re.Match]:
+    return [m for m in re.finditer(r'[^\W\d_]{3,}', texto)
+            if sin_tildes(m.group()).lower() not in STOP and not re.fullmatch(r'(?i)iii', m.group())]
+
+
+def _raices(texto: str) -> set[str]:
+    return {_raiz(m.group()) for m in _cuentan(texto)}
+
+
+def es_la_asignatura(texto: str, asignatura: str) -> bool:
+    """¿Es solo el nombre de la asignatura, en el idioma que sea y en cualquier orden? (con dos palabras o más
+    en los dos: con una sola, cuatro letras se parecen demasiado)."""
+    r, a = _raices(texto), _raices(asignatura)
+    return len(r) >= 2 and len(a) >= 2 and r <= a
+
+
 def _sin_frase(texto: str, frase: str) -> str:
-    """Quita «frase» (el nombre de la asignatura) de donde esté, aunque cambie la terminación de las palabras:
-    «Sistemes Operatius», «Sistemas Operativos». Solo nombres de dos palabras o más (una sola es arriesgado)."""
-    def raiz(w):
-        return sin_tildes(w).lower()[:5]
-    objetivo = [raiz(w) for w in re.findall(r'\w+', frase) if len(w) > 2 and not re.fullmatch(r'(?i)i{1,3}|iv', w)]
+    """Quita «frase» (el nombre de la asignatura) de donde esté, aunque cambie el idioma, el orden o la terminación
+    de las palabras: «Sistemes Operatius», «Sistemas Operativos», «Operating Systems». Solo nombres de dos palabras
+    o más (una sola es arriesgado)."""
+    objetivo = sorted(_raiz(m.group()) for m in _cuentan(frase))
     if len(objetivo) < 2:
         return texto
-    palabras = [m for m in re.finditer(r'\w+', texto) if len(m.group()) > 2]
+    palabras = _cuentan(texto)
     for i in range(len(palabras) - len(objetivo) + 1):
-        if [raiz(m.group()) for m in palabras[i:i + len(objetivo)]] == objetivo:
+        if sorted(_raiz(m.group()) for m in palabras[i:i + len(objetivo)]) == objetivo:
             return f'{texto[:palabras[i].start()]} {texto[palabras[i + len(objetivo) - 1].end():]}'.strip()
     return texto
 
@@ -195,7 +230,7 @@ def limpiar_titulo(titulo: str, asignatura: str = '', evitar: set[str] = frozens
     por ejemplo): un trozo hecho solo de ellas no es un título.
     """
     de_asignatura = set(tokenizar(asignatura)) | GENERICOS | evitar
-    t = nfc(titulo).replace('​', '')
+    t = sin_autores(nfc(titulo).replace('​', ''))
     t = re.sub(r'\(?\b(last update|[úu]ltima actualizaci[óo]n|darrera actualitzaci[óo]).*$', '', t, flags=re.I)
     t = re.sub(r'\b20\d\d\s*[-/]\s*(20)?\d\d\b', '', t)                # «2024-25»
     partes = re.split(r'(\s+[—–|]\s+|:\s+|\s+-\s+|\.\s+)', t)
@@ -205,6 +240,9 @@ def limpiar_titulo(titulo: str, asignatura: str = '', evitar: set[str] = frozens
         trozo = PREFIJO_TITULO.sub('', trozo)
         trozo = QUITAR_TITULO.sub('', trozo)
         trozo = re.sub(r'\s*\(\d[\d/ ,]*\)', '', trozo)                  # «(27057/27188)»
+        trozo = re.sub(r'(?<![\d.,])\b\d{5}\b(?![\d.,])', '', trozo)     # el código de la asignatura: «26858»
+        if re.fullmatch(r'(?i)[\w-]+(\.[\w-]+)*\.(org|com|net|edu|es|cat|eu|io|dev)', trozo.strip()):
+            continue                                                     # «Jutge.org – Exam Platform Guide»
         trozo = _sin_frase(trozo, asignatura)                            # «Informe … Sistemes Operatius»
         trozo = re.sub(r'\b(continguts|contenidos|contents|[ií]ndex|[ií]ndice|outline)\s*$', '', trozo, flags=re.I)
         if trozo.count('(') != trozo.count(')'):
@@ -218,7 +256,7 @@ def limpiar_titulo(titulo: str, asignatura: str = '', evitar: set[str] = frozens
                 break
         trozo = IDIOMA_FINAL.sub('', trozo).strip(' -–:.,;')
         palabras = set(tokenizar(trozo))
-        if trozo and palabras and not palabras <= de_asignatura:
+        if trozo and palabras and not palabras <= de_asignatura and not es_la_asignatura(trozo, asignatura):
             sep = partes[i - 1] if i and res else ''
             res += ('. ' if sep.strip() == '.' else ' - ' if sep else '') + trozo
     t = re.sub(r'\s+', ' ', res).strip(' -–:.,;')
@@ -227,12 +265,37 @@ def limpiar_titulo(titulo: str, asignatura: str = '', evitar: set[str] = frozens
     return capitalizar(t) if t else ''
 
 
+def _palabras(s: str) -> list[str]:
+    return re.findall(r'[a-z0-9]+', _n(s))
+
+
+def _amplia(largo: str, corto: str) -> bool:
+    """¿«largo» es «corto» con algo más que sí dice algo? «CV Nom Cognom - Colònies amb foto» amplía «CV Nom
+    Cognom»; «Derivades parcials v2 final» no amplía «Derivades parcials» (una versión no es un tema)."""
+    a, b = _palabras(largo), _palabras(corto)
+    i = next((i for i in range(len(a) - len(b) + 1) if a[i:i + len(b)] == b), None) if 0 < len(b) < len(a) else None
+    if i is None:
+        return False
+    resto = ' '.join(a[:i] + a[i + len(b):])
+    return bool(set(tokenizar(resto)) - GENERICOS) and not NO_DESCRIBEN.search(resto) and not re.search(
+        r'\b(v\d+|\d+|copia|copy|final|versio|version|nou|nuevo|nueva|new)\b', resto)
+
+
 def elegir_titulo(s: dict, asignatura: str = '') -> str:
-    """El primer candidato que dice algo: ni vacío ni solo el nombre de la asignatura."""
+    """El primer candidato que dice algo: ni vacío ni solo el nombre de la asignatura. Si el nombre del archivo
+    dice lo mismo que el título y algo más, el nombre."""
+    evitar = s.get('evitar', set())
+    propio = limpiar_titulo(s['limpio'], asignatura, evitar)
     for cand in s['titulos'] + [s['recurso'], s['limpio']]:
-        if t := limpiar_titulo(cand, asignatura, s.get('evitar', set())):
-            return t
+        if t := limpiar_titulo(cand, asignatura, evitar):
+            return propio if _amplia(propio, t) else t
     return ''
+
+
+def descriptivo(limpio: str) -> bool:
+    """¿El nombre del archivo ya dice de qué va? (dos palabras o más que no son el tipo, la serie ni la fecha:
+    «Resumen Sistemas Operativos» sí; «Exercises week 10» o «T14 summary» no)"""
+    return len([w for w in tokenizar(limpio) if w not in GENERICOS and not NO_DESCRIBEN.search(w)]) >= 2
 
 
 def _ancho(palabra: str, n: int, hermanos: list[str]) -> str:
@@ -249,12 +312,14 @@ def componer_nombre(categoria: str | None, s: dict, hermanos: list[str], asignat
     t = _n(f"{s['limpio']} {s['recurso']} {' '.join(s['titulos'])}")
     t_lineas = _n(' '.join(s['lineas'][:3]))
     titulo = elegir_titulo(s, asignatura)
-    sol = bool(SOL.search(t) or SOL.search(t_lineas))
+    sol = bool(SOL.search(t) or SOL_LINEAS.search(t_lineas))
     tipo_doc = 'Soluciones' if sol else 'Entrega' if ENTREGA.search(t) else 'Enunciado' if ENUNC.search(t) else ''
 
     def unir(*partes):
         return ' - '.join(p for p in partes if p)
 
+    if categoria == C.EXAMENES and SOBRE_EXAMEN.search(_n(' '.join([s['limpio'], s['recurso']] + s['titulos'][:1]))):
+        return titulo or capitalizar(s['limpio'])     # «Manual de instrucciones del examen», la guía de la plataforma…
     if categoria == C.EXAMENES:
         tipo = _tipo_examen(t)
         ano = curso_academico([f"{s['limpio']} {s['recurso']} {' '.join(s['titulos'])}", ' '.join(s['lineas'][:8])],
@@ -262,8 +327,13 @@ def componer_nombre(categoria: str | None, s: dict, hermanos: list[str], asignat
         return unir(ano, tipo, 'Soluciones' if sol else '')
     if categoria == C.SEMINARIOS and (m := SEM_N.search(t)):
         n = int(m.group(1))
-        return unir(f"Seminario {_ancho('Seminario', n, hermanos)}", _sin_numero_repetido(titulo, PALABRAS_SEM, n),
-                    tipo_doc)
+        resto = _sin_numero_repetido(titulo, PALABRAS_SEM, n)
+        # La teoría del seminario («s6_theory_ca», «Seminari 6 — Teoria: …»): «Seminario 6 - Teoria - …».
+        teoria = TEORIA_SEM.search(_n(f"{s['limpio']} {s['recurso']}")) or re.search(
+            rf'\b(?:{PALABRAS_SEM})\s*0?{n}\s*[-.:]*\s*{TEORIA_SEM.pattern}', _n(' '.join(s['titulos'][:2])))
+        if teoria:
+            resto = re.sub(r'(?i)^(teor[ií]a|theory)\b[\s:.,-]*', '', resto)
+        return unir(f"Seminario {_ancho('Seminario', n, hermanos)}", 'Teoria' if teoria else '', resto, tipo_doc)
     if categoria == C.PRACTICAS and (m := PRAC_N.search(t)):
         n = int(m.group(1))
         return unir(f"Práctica {_ancho('Práctica', n, hermanos)}", _sin_numero_repetido(titulo, PALABRAS_PRAC, n),
@@ -285,7 +355,9 @@ def componer_nombre(categoria: str | None, s: dict, hermanos: list[str], asignat
         ancho = len(num) if max(a, b or 0) < 10 else 2
         tema = f'Tema {a:0{ancho}d}' + (f'-{b:0{ancho}d}' if b else '')
         return unir(tema, titulo if b else _sin_numero_repetido(titulo, PALABRAS_TEMA, a))
-    nombre = titulo or capitalizar(s['limpio'])
+    # El nombre del archivo, si ya dice de qué va: el título del PDF puede ser el de una sección («Resumen Sistemas
+    # Operativos», cuyo primer apartado es «Presentación de la asignatura»).
+    nombre = capitalizar(s['limpio']) if descriptivo(s['limpio']) or not titulo else titulo
     if sol and categoria == C.EJERCICIOS and 'soluciones' not in _n(nombre):
         nombre = unir(nombre, 'Soluciones')
     return nombre
@@ -308,7 +380,7 @@ class Sugeridor:
              'titulos': c.titulos, 'lineas': c.lineas, 'creado': c.creado,
              'zip': ' '.join(rel for _, rel in z.miembros[:200]) if z else ''}
         tokens = tokenizar(f"{s['limpio']} {s['recurso']} {' '.join(c.titulos)} {c.texto[:6000]} {s['zip']}")
-        carpeta, motivo, seguro = self._donde(o, tokens)
+        carpeta, motivo, seguro = self._donde(o, tokens, s)
 
         asig = C.asignatura_de(carpeta, self.cfg.ruta_uni)
         if asig and os.path.normcase(carpeta) in (os.path.normcase(asig.ruta), os.path.normcase(asig.base())):
@@ -321,7 +393,30 @@ class Sugeridor:
         sug.nombre = self.nombre_para(sug, carpeta)
         return sug
 
-    def _donde(self, o: O.Origen, tokens: list[str]) -> tuple[str, str, bool]:
+    def _nombradas(self, clases: list[str], texto: str) -> set[str]:
+        """Las carpetas (asignaturas, sobre todo) que el nombre o el título del archivo nombran, en el idioma que
+        sea («Final 2018 Programació Orientada a Objectes», «Resumen Sistemas Operativos») o por sus siglas, si
+        tienen tres letras o más («Ejercicio 1 Clase 7 POO», «EDA»)."""
+        res = set()
+        for clase in clases:
+            asig = C.asignatura_de(os.path.join(self.cfg.onedrive, clase), self.cfg.ruta_uni)
+            nombre = asig.nombre if asig else re.sub(r'^\d+\s*-\s*', '', os.path.basename(clase)).lstrip('_')
+            siglas = ''.join(m.group()[0] for m in _cuentan(nombre))
+            if _sin_frase(texto, nombre) != texto or (
+                    len(siglas) >= 3 and re.search(rf'(?<![^\W\d_]){siglas}(?![^\W\d_])', texto, re.I)):
+                res.add(clase)
+        return res
+
+    def _en_repo(self, carpeta: str) -> bool:
+        """¿Está dentro de un repositorio git? (ahí dentro no se deja nada: es del repo)"""
+        raiz, d = os.path.normcase(self.cfg.onedrive), carpeta
+        while len(d) > len(raiz) and os.path.normcase(d).startswith(raiz):
+            if os.path.exists(os.path.join(d, '.git')):
+                return True
+            d = os.path.dirname(d)
+        return False
+
+    def _donde(self, o: O.Origen, tokens: list[str], s: dict | None = None) -> tuple[str, str, bool]:
         textos = {'curso': 'curso {} de Aula Global, ya aprendido',
                   'contexto': 'este recurso de Aula Global ya lo conocía',
                   'actividad': 'esta actividad de Aula Global ya la conocía',
@@ -336,6 +431,14 @@ class Sugeridor:
         if o.aula_global:     # casi todo lo de Aula Global es de la uni (pero no todo: el inglés C1 también)
             uni = self.cfg.universidad + os.sep
             ranking = sorted(((c, p * (1.3 if c.startswith(uni) else 1)) for c, p in ranking), key=lambda x: -x[1])
+        # Si el nombre o el título dicen la asignatura, cuenta mucho más que el parecido del texto (un resumen en
+        # castellano se parecía más a lo de japonés, también en castellano, que a lo de Sistemes Operatius).
+        nombradas = self._nombradas([c for c, _ in ranking], ' '.join([s['limpio'], s['recurso']] + s['titulos'][:3])) \
+            if s and ranking else set()
+        antes = dict(ranking)
+        if nombradas:                    # por delante de las demás (y, entre las nombradas, la que más se parece)
+            arriba = ranking[0][1]
+            ranking = sorted(((c, p + arriba + 0.05 if c in nombradas else p) for c, p in ranking), key=lambda x: -x[1])
         if ranking and ranking[0][1] >= self.UMBRAL:
             clase, p = ranking[0]
             segundo = ranking[1][1] if len(ranking) > 1 else 0
@@ -343,9 +446,20 @@ class Sugeridor:
             if o.aula_global and o.curso:
                 motivo = f'curso nuevo de Aula Global ({o.curso}): comprueba la asignatura y lo recordaré'
                 seguro = False
+            elif clase in nombradas:
+                seguro = seguro and antes[clase] >= 0.3 * max(antes.values())
+                motivo = 'el nombre dice la asignatura' if seguro else \
+                    'el nombre dice la asignatura, aunque el contenido se parece más a otra: revísalo'
             else:
                 motivo = 'se parece a lo que ya tienes aquí' + ('' if seguro else '; no estoy seguro, revísalo')
-            return os.path.join(self.cfg.onedrive, clase), motivo + self._web_nueva(o), seguro
+            carpeta = os.path.join(self.cfg.onedrive, clase)
+            # Fuera de las asignaturas: la subcarpeta donde están los de nombre parecido (los CV, juntos).
+            if s and not C.asignatura_de(carpeta, self.cfg.ruta_uni) and \
+                    (sub := self.perfil.subcarpeta(clase, tokenizar(f"{s['limpio']} {s['recurso']}"))):
+                ruta = os.path.join(self.cfg.onedrive, sub)
+                if os.path.isdir(ruta) and not self._en_repo(ruta):
+                    carpeta, motivo = ruta, motivo.replace('lo que ya tienes aquí', 'los que ya tienes aquí')
+            return carpeta, motivo + self._web_nueva(o), seguro
         raiz = self.cfg.ruta_uni if o.aula_global else self.cfg.onedrive
         return raiz, 'no sé dónde va: elígelo con «Cambiar…»' + self._web_nueva(o), False
 
@@ -414,9 +528,10 @@ class Sugeridor:
         return []
 
     def junto_al_duplicado(self, s: Sugerencia) -> None:
-        """Si ya lo tiene idéntico, lo lógico es la misma carpeta y el mismo nombre (y casi seguro, Descartar)."""
+        """Si ya lo tiene idéntico, lo lógico es la misma carpeta y el mismo nombre (y casi seguro, Descartar).
+        Salvo si la copia está dentro de un repositorio: el PDF que trae un repo no dice dónde guardar el tuyo."""
         for a in s.duplicados or []:
-            if a.tipo == 'identico' and not s.es_zip:
+            if a.tipo == 'identico' and not s.es_zip and not self._en_repo(os.path.dirname(a.ruta)):
                 s.carpeta = os.path.dirname(a.ruta)
                 s.nombre = partir_ext(os.path.basename(a.ruta))[0]
                 s.motivo, s.seguro = 'ahí está la copia idéntica que ya tienes', True

@@ -93,6 +93,29 @@ def rectangulo(hwnd: int) -> tuple[int, int, int, int] | None:
     return r.left, r.top, r.right, r.bottom
 
 
+_k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+_k32.CreateFileW.restype = wintypes.HANDLE
+_k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                             wintypes.DWORD, wintypes.HANDLE]
+_k32.CloseHandle.argtypes = [wintypes.HANDLE]
+_INVALIDO = wintypes.HANDLE(-1).value
+
+
+def abierto_por_otro(ruta: str) -> bool:
+    """¿Otro programa tiene abierto el archivo sin dejar moverlo ni borrarlo (el visor de PDF, Word…)?
+
+    Se abre pidiendo solo permiso de borrar y compartiéndolo del todo, así que solo falla por «uso compartido»
+    si otro programa lo tiene abierto sin permitirlo. No lee nada: tampoco baja de la nube un archivo de
+    OneDrive. Las carpetas y lo que no existe cuentan como no abiertos."""
+    from .nombres import ruta_larga
+    DELETE, COMPARTIR_TODO, OPEN_EXISTING = 0x00010000, 0x7, 3
+    h = _k32.CreateFileW(ruta_larga(ruta), DELETE, COMPARTIR_TODO, None, OPEN_EXISTING, 0, None)
+    if h is None or h == _INVALIDO:
+        return ctypes.get_last_error() in (32, 33)          # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    _k32.CloseHandle(h)
+    return False
+
+
 def esperar_proceso(pid: int, segundos: float) -> None:
     """Espera (como mucho «segundos») a que termine otro proceso."""
     SYNCHRONIZE = 0x00100000

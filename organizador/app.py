@@ -15,7 +15,7 @@ from collections import deque
 import customtkinter as ctk
 
 from . import aprendizaje, config, sistema, tk_hilos
-from .acciones import Ejecutor, Historial
+from .acciones import Ejecutor, EnUso, Historial
 from .docs_word import Words
 from .bandeja import Bandeja
 from .huellas import Indice
@@ -29,7 +29,7 @@ from .ventanas import VentanaDescarga, VentanaHistorial, VentanaPendientes
 from .ventanas_revision import VentanaSemanal
 from . import copia, espacio
 from .resumen import Resumen
-from .ventanas_sincro import VentanaBorrados, VentanaPDF
+from .ventanas_sincro import VentanaBorrados, VentanaPDF, VentanaVaciados
 
 log = logging.getLogger('organizador')
 SEGUNDOS_CUELGUE = 30          # sin responder más que esto: se apunta en datos\cuelgues.log
@@ -37,6 +37,8 @@ SEGUNDOS_REINICIO = 120        # y si sigue así, el programa se reinicia solo
 MAX_REINICIOS = 3              # reinicios solos seguidos; después solo se apunta (que no entre en bucle)
 VIGIA_CADA = 5                 # cada cuánto mira el vigía
 REPASO_DESCARGAS = 300         # cada cuánto se repasa Descargas por si se perdió el aviso de alguna
+REINTENTO_CERRADO = 15         # un archivo abierto en otro programa: cada cuánto se mira si ya se ha cerrado
+ESPERA_CERRADO = 1800          # y durante cuánto (después se deja en Descargas)
 HILOS = ('indice', 'sincro', 'bandeja', 'bandeja-estado')     # y los del vigilante de Descargas
 
 
@@ -44,6 +46,7 @@ class App:
     def __init__(self, cfg, reinicios: int = 0):
         self.cfg = cfg
         self.reinicios = reinicios                      # cuántas veces seguidas se ha reiniciado solo
+        self._inicio = time.monotonic()
         self.historial = Historial(cfg)
         self.indice = Indice(cfg)
         self.perfil = Perfil()
@@ -82,6 +85,9 @@ class App:
         self.sincronizando = False
         self.sincro_retenidos: list = []
         self._retenidos_vistos: tuple = ()
+        self.sincro_vaciados: list = []                 # archivos que se han quedado vacíos: esperan tu confirmación
+        self._vaciados_vistos: tuple = ()
+        self._errores_sincro: set[str] = set()
         self._avisos_vistos: set[str] = set()
         self._parar = threading.Event()
         self._latido = time.monotonic()                 # última vuelta del bucle de la interfaz (para el vigía)
@@ -124,11 +130,16 @@ class App:
         except OSError:
             log.exception('No puedo abrir %s', ruta)
             return
-        apuntado, sin_reinicio, antes, repaso = False, False, time.time(), time.monotonic()
+        apuntado, sin_reinicio = False, False
+        antes, antes_mono, repaso = time.time(), time.monotonic(), time.monotonic()
         while not self._parar.wait(VIGIA_CADA):
-            if time.time() - antes > VIGIA_CADA + 25:  # el PC estuvo en suspensión: no es un cuelgue
-                self._latido = time.monotonic()
-            antes = time.time()
+            ahora, ahora_mono = time.time(), time.monotonic()
+            # El PC estuvo en suspensión (o ni este hilo pudo correr): no es un cuelgue de la interfaz. Se mira
+            # en los dos relojes porque, al despertar, Windows tarda un momento en poner en hora el de la pared
+            # (el 29-11-2026, 46 min de suspensión parecieron un cuelgue); el monótono ya cuenta lo que durmió.
+            if ahora_mono - antes_mono > VIGIA_CADA + 25 or ahora - antes > VIGIA_CADA + 25:
+                self._latido = ahora_mono
+            antes, antes_mono = ahora, ahora_mono
             faulthandler.dump_traceback_later(2 * SEGUNDOS_CUELGUE, file=f)
             parada = time.monotonic() - self._latido
             if parada > SEGUNDOS_CUELGUE and not apuntado:
@@ -147,7 +158,7 @@ class App:
             if (parada > SEGUNDOS_REINICIO or muertos) and not self._parar.is_set():
                 motivo = (f'la interfaz lleva {parada:.0f} s sin responder' if parada > SEGUNDOS_REINICIO
                           else f'se ha parado el hilo «{", ".join(muertos)}»')
-                if self.reinicios < MAX_REINICIOS:
+                if self._reinicios_seguidos() < MAX_REINICIOS:
                     f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")}: reinicio automático: {motivo}\n')
                     f.flush()
                     self._reiniciar(motivo)
@@ -161,6 +172,11 @@ class App:
         faulthandler.cancel_dump_traceback_later()
         f.close()
 
+    def _reinicios_seguidos(self) -> int:
+        """Reinicios solos seguidos. Si esta vez ha ido bien más de una hora, se vuelve a contar desde cero (si no,
+        tres reinicios repartidos en semanas lo dejarían sin reiniciarse nunca más)."""
+        return self.reinicios if time.monotonic() - self._inicio < 3600 else 0
+
     def _hilos_parados(self) -> list[str]:
         vivos = {t.name for t in threading.enumerate()}
         return [n for n in HILOS if n not in vivos] + ([] if self.vigilante.vivo() else ['descargas'])
@@ -172,7 +188,7 @@ class App:
         cada archivo se copia a un temporal y se pone en su sitio de una vez."""
         log.error('Reinicio automático: %s', motivo)
         orden = [sys.executable, os.path.join(config.RAIZ, 'organizador.pyw'), '--config', self.cfg.archivo,
-                 '--esperar', str(os.getpid()), '--reinicios', str(self.reinicios + 1)]
+                 '--esperar', str(os.getpid()), '--reinicios', str(self._reinicios_seguidos() + 1)]
         try:
             subprocess.Popen(orden, cwd=config.RAIZ, close_fds=True,
                              creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
@@ -185,11 +201,21 @@ class App:
     def _error_ui(self, tipo, valor, tb):
         log.error('Error en la interfaz: %s', ''.join(traceback.format_exception(tipo, valor, tb)))
 
-    def ejecutar(self, trabajo, al_terminar=None, que='') -> None:
-        """Trabajo en segundo plano; al terminar, el resultado vuelve a la interfaz (y el error, en un aviso)."""
+    def ejecutar(self, trabajo, al_terminar=None, que='', mientras=None) -> None:
+        """Trabajo en segundo plano; al terminar, el resultado vuelve a la interfaz (y el error, en un aviso).
+
+        Con «mientras» (una función que dice si sigue haciendo falta), si un archivo está abierto en otro
+        programa se avisa y se vuelve a intentar solo en cuanto se cierre."""
         def hilo():
             try:
                 r = trabajo()
+            except EnUso as e:
+                if mientras is None:
+                    self.bandeja.notificar('Organizador del PC', f'No se pudo {que}: {e}. Ciérralo y vuelve a '
+                                                                 'intentarlo.')
+                    r = None
+                else:
+                    r = self._cuando_se_cierre(trabajo, e, que, mientras)
             except Exception as e:
                 log.exception('Falló: %s', que)
                 self.bandeja.notificar('Organizador del PC', f'No se pudo {que}: {e}')
@@ -198,6 +224,33 @@ class App:
                 self.en_ui(lambda: al_terminar(r))
             self.bandeja.actualizar()
         threading.Thread(target=hilo, name='trabajo', daemon=True).start()
+
+    def _cuando_se_cierre(self, trabajo, e: EnUso, que: str, mientras):
+        """(hilo de trabajo) El archivo está abierto (el visor de PDF, Word…): se reintenta cada poco hasta que se
+        cierre. Si no se cierra en media hora, se deja: sigue en Descargas y en «Pendientes»."""
+        log.info('%s: %s; lo intento otra vez cuando se cierre', que, e)
+        self.bandeja.notificar('Organizador del PC', f'{e}: lo haré en cuanto lo cierres.')
+        fin = time.monotonic() + ESPERA_CERRADO
+        while not self._parar.wait(REINTENTO_CERRADO):
+            if not mientras():
+                return None                                  # ya no hace falta (p. ej. lo has movido tú)
+            try:
+                r = trabajo()
+            except EnUso as e2:
+                if time.monotonic() < fin:
+                    continue
+                log.info('%s: %s; me rindo', que, e2)
+                self.bandeja.notificar('Organizador del PC', f'{e2}, así que no he podido {que}. Lo tienes en '
+                                                             '«Pendientes» para hacerlo cuando quieras.')
+                return None
+            except Exception as e2:
+                if mientras():
+                    log.exception('Falló: %s', que)
+                    self.bandeja.notificar('Organizador del PC', f'No se pudo {que}: {e2}')
+                return None
+            self.bandeja.notificar('Organizador del PC', f'Ya está: {r}')
+            return r
+        return None
 
     # ── Descargas ───────────────────────────────────────────────────────────
     def _llega(self, ruta: str) -> None:
@@ -267,7 +320,7 @@ class App:
         self.historial.descarga_nueva(os.path.basename(s.archivo), presentado=True)
         self.ejecutar(lambda: self.ejecutor.aceptar(s, carpeta, nombre, descomprimir=descomprimir,
                                                     quitar=quitar, ext=ext),
-                      que=f'mover «{os.path.basename(s.archivo)}»')
+                      que=f'mover «{os.path.basename(s.archivo)}»', mientras=lambda: os.path.exists(s.archivo))
 
     def mas_tarde(self, s) -> None:
         self._cerrada()
@@ -279,7 +332,8 @@ class App:
     def descartar(self, s, ya_estaba: str | None = None) -> None:
         self._cerrada()
         self.historial.descarga_nueva(os.path.basename(s.archivo), presentado=True)
-        self.ejecutar(lambda: self.ejecutor.descartar(s, ya_estaba), que=f'descartar «{os.path.basename(s.archivo)}»')
+        self.ejecutar(lambda: self.ejecutor.descartar(s, ya_estaba), que=f'descartar «{os.path.basename(s.archivo)}»',
+                      mientras=lambda: os.path.exists(s.archivo))
 
     def organizar(self, ruta: str) -> None:
         """Desde Pendientes: volver a abrir la ventanita de un archivo."""
@@ -491,6 +545,22 @@ class App:
         self.ejecutar(lambda: self.sincro.decidir(claves, accion), lambda _: self.sincronizar_ahora(),
                       'guardar tu decisión sobre los borrados')
 
+    def abrir_vaciados(self) -> None:
+        v = self.ventanas_aux.get('vaciados')
+        if v is not None and v.winfo_exists():
+            v.lift()
+            return
+        if self.sincro_vaciados:
+            self.ventanas_aux['vaciados'] = VentanaVaciados(self, self.sincro_vaciados)
+
+    def decidir_vaciados(self, vaciados: list, accion: str) -> None:
+        """accion: 'vaciar' (los vació él: se copia la versión vacía) o 'recuperar' (vuelve la buena)."""
+        claves = [clave_sincro(r) for r, _ in vaciados]
+        self.sincro_vaciados = []
+        self.bandeja.actualizar()
+        self.ejecutar(lambda: self.sincro.decidir(claves, accion), lambda _: self.sincronizar_ahora(),
+                      'guardar tu decisión sobre los archivos vacíos')
+
     def _hilo_sincro(self) -> None:
         sistema.hilo_en_segundo_plano()
         self._parar.wait(90)                         # que el PC acabe de arrancar (y Drive de conectarse)
@@ -564,9 +634,14 @@ class App:
         finally:
             self.sincronizando = False
         log.info('Sincronización%s (%.0f s): %s', ' [simulación]' if inf.simulacion else '', inf.segundos, inf.resumen())
+        for error in inf.errores:                    # cuál no se pudo, la primera vez (luego se reintenta cada pasada)
+            if error not in self._errores_sincro:
+                log.warning('Sincronización: %s', error)
+        self._errores_sincro = set(inf.errores)
+        vaciados = [f'«{r}» se ha quedado vacío en {sitio}: espera tu confirmación' for r, sitio in inf.vaciados]
         with open(os.path.join(self.cfg.datos, 'sincro_plan.txt'), 'w', encoding='utf-8') as f:
             f.write(f'Última pasada {time.strftime("%Y-%m-%d %H:%M")}{" (SIMULACIÓN)" if inf.simulacion else ""}: '
-                    f'{inf.resumen()}\n\n' + '\n'.join(inf.plan + inf.errores + inf.avisos) + '\n')
+                    f'{inf.resumen()}\n\n' + '\n'.join(inf.plan + inf.errores + inf.avisos + vaciados) + '\n')
         if inf.error:
             log.warning('Sincronización: %s', inf.error)
         if not inf.simulacion and not inf.error:
@@ -586,12 +661,17 @@ class App:
                                    if inf.repos_ignorados else []):
             self._avisar_una_vez(aviso, 'Sincronización', aviso)
         # Lo que se decidió con esta pasada ya en marcha se aplica en la siguiente: no se vuelve a preguntar.
-        decididos = self.sincro.decisiones() if inf.retenidos else {}
+        decididos = self.sincro.decisiones() if inf.retenidos or inf.vaciados else {}
         self.sincro_retenidos = [x for x in inf.retenidos if clave_sincro(x[0]) not in decididos]
         clave_ret = tuple(sorted(r for r, _ in self.sincro_retenidos))
         if self.sincro_retenidos and clave_ret != self._retenidos_vistos:
             self._retenidos_vistos = clave_ret
             self.en_ui(self.abrir_borrados)
+        self.sincro_vaciados = [x for x in inf.vaciados if clave_sincro(x[0]) not in decididos]
+        clave_vac = tuple(sorted(r for r, _ in self.sincro_vaciados))
+        if self.sincro_vaciados and clave_vac != self._vaciados_vistos:
+            self._vaciados_vistos = clave_vac
+            self.en_ui(self.abrir_vaciados)
         self.bandeja.actualizar()
 
     def _avisar_una_vez(self, k: str, titulo: str, texto: str) -> None:

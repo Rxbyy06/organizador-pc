@@ -66,7 +66,7 @@ class Limpieza:
         self.historial.descargas_sincronizar([os.path.basename(r) for r in presentes])
         if tirar:
             try:
-                self.ejecutor.limpiar_descargas(tirar)
+                tirar = self.ejecutor.limpiar_descargas(tirar)
             except Exception:
                 log.exception('Falló la limpieza de Descargas')
                 tirar = []

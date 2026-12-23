@@ -99,6 +99,7 @@ class Informe:
     repos_ignorados: list[str] = field(default_factory=list)
     no_disponibles: list[str] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
+    vaciados: list[tuple[str, str]] = field(default_factory=list)   # (ruta, sitio) que se ha quedado vacío
     error: str | None = None
     pasos: list[dict] = field(default_factory=list)       # para «Deshacer»: lo enviado a la papelera
     segundos: float = 0.0
@@ -125,6 +126,9 @@ class Informe:
             partes.append('sin espacio en ' + ', '.join(self.sin_espacio))
         if self.retenidos:
             partes.append(f'{len(self.retenidos)} borrados esperando tu confirmación')
+        if self.vaciados:
+            partes.append(f'{len(self.vaciados)} vaciado{"s" if len(self.vaciados) != 1 else ""} esperando tu '
+                          'confirmación')
         if self.esperan_repo:
             partes.append(f'{len(self.esperan_repo)} movidos a un repo que se está usando: se moverán cuando '
                           'lleve un rato quieto')
@@ -418,11 +422,16 @@ class Sincronizador:
                     omitir.add(k)
                     return None
             if e and p and not e.dir and not p.dir and e.tam == 0 and p.tam > 0:
-                # Un archivo que de repente se queda vacío suele ser un fallo (de Drive, de un programa…):
-                # no se propaga ni pisa las versiones buenas de los otros sitios.
-                inf.avisos.append(f'«{e.ruta}» se ha quedado vacío en {r.nombre}: no lo copio a los demás sitios')
-                omitir.add(k)
-                return None
+                # Un archivo que de repente se queda vacío suele ser un fallo (de Drive, de un programa…): no se
+                # propaga ni pisa las versiones buenas de los otros sitios hasta que lo confirmes ('vaciar'). Con
+                # 'recuperar', vuelve la versión buena de otro sitio (la vacía de OneDrive va antes a la Papelera).
+                decision = decis.get(k)
+                if decision == 'recuperar':
+                    return None
+                if decision != 'vaciar':
+                    inf.vaciados.append((e.ruta, r.nombre))
+                    omitir.add(k)
+                    return None
             if e and not p:
                 return 'nuevo'
             if p and not e:
@@ -835,8 +844,10 @@ class Sincronizador:
         return True
 
     def _fuente(self, k, t, r, scans, nuevo_estado):
-        """De dónde copiar: de OneDrive si ya lo tiene (estrella); si no, del sitio donde cambió."""
-        candidatos = ['OneDrive'] + [x for x in (t.fuente,) if x and x != 'OneDrive']
+        """De dónde copiar: de OneDrive si ya lo tiene (estrella); si no, del sitio donde cambió; y si no, de
+        cualquier sitio que tenga ese mismo contenido (al recuperar lo que se borró o vació en OneDrive)."""
+        candidatos = list(dict.fromkeys(['OneDrive'] + [x for x in (t.fuente,) if x] +
+                                        [x.nombre for x in self.replicas]))
         for sitio in candidatos:
             if sitio == r.nombre:
                 continue

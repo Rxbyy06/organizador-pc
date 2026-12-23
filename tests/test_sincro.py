@@ -339,9 +339,46 @@ class Seguridad(Base):
     def test_archivo_vacio_no_se_propaga(self):
         escribir(os.path.join(self.H, UNI, 'Mates', 'Tema 2.pdf'), '')          # p. ej. un fallo de Drive
         inf = self.pasada()
-        self.assertTrue(any('vacío' in a for a in inf.avisos))
+        self.assertEqual(inf.vaciados, [(os.path.join(UNI, 'Mates', 'Tema 2.pdf'), 'H:')])
+        self.assertIn('1 vaciado esperando tu confirmación', inf.resumen())
         self.assertEqual(leer(os.path.join(self.O, UNI, 'Mates', 'Tema 2.pdf')), 'tema 2')
         self.assertEqual(leer(os.path.join(self.G, UNI, 'Mates', 'Tema 2.pdf')), 'tema 2')
+        self.assertEqual(len(self.pasada().vaciados), 1)                        # sigue esperando
+
+    def test_vaciado_a_proposito_se_confirma(self):
+        """Diciembre de 2026: una lista de tareas vaciada a propósito se quedaba sin copiar (y avisando) para siempre."""
+        tareas = os.path.join(OTRA, 'nota.txt')
+        escribir(os.path.join(self.O, tareas), '')
+        self.assertEqual(len(self.pasada().vaciados), 1)
+        self.s.decidir([S.clave(tareas)], 'vaciar')
+        inf = self.pasada()
+        self.assertEqual((inf.vaciados, inf.copiados['H:']), ([], 1))
+        self.assertEqual(leer(os.path.join(self.H, tareas)), '')
+        self.iguales()
+        escribir(os.path.join(self.O, tareas), 'nuevas tareas')                  # y cuando se vuelve a usar, normal
+        self.pasada()
+        self.assertEqual(leer(os.path.join(self.H, tareas)), 'nuevas tareas')
+
+    def test_vaciado_por_un_fallo_se_recupera(self):
+        tema = os.path.join(UNI, 'Mates', 'Tema 2.pdf')
+        escribir(os.path.join(self.O, tema), '')
+        self.pasada()
+        self.s.decidir([S.clave(tema)], 'recuperar')
+        inf = self.pasada()
+        self.assertEqual((inf.vaciados, inf.copiados['OneDrive']), ([], 1))
+        self.assertEqual(leer(os.path.join(self.O, tema)), 'tema 2')
+        self.assertEqual(len(inf.pasos), 1)                                      # la vacía, a la Papelera
+        self.iguales()
+
+    def test_recuperar_lo_borrado_en_onedrive(self):
+        """«Recuperarlos» en el freno no encontraba de dónde copiar lo que se había borrado en OneDrive."""
+        for i in range(5):
+            os.remove(os.path.join(self.O, UNI, 'Mates', f'Tema {i}.pdf'))
+        self.assertEqual(len(self.pasada().retenidos), 5)
+        self.s.decidir([S.clave(os.path.join(UNI, 'Mates', f'Tema {i}.pdf')) for i in range(5)], 'recuperar')
+        inf = self.pasada()
+        self.assertEqual((inf.copiados['OneDrive'], inf.errores), (5, []))
+        self.iguales()
 
     def test_lo_que_llega_de_una_copia_aparta_antes_la_version_de_onedrive(self):
         escribir(os.path.join(self.H, UNI, 'Mates', 'Tema 3.pdf'), 'tema 3 cambiado en H')

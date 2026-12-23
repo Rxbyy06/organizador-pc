@@ -75,6 +75,7 @@ class Vigia(unittest.TestCase):
         cola = []
         self.app = types.SimpleNamespace(cfg=types.SimpleNamespace(datos=self.tmp), _parar=threading.Event(),
                                          _latido=latido, reinicios=reinicios, _hilos_parados=lambda: list(muertos),
+                                         _reinicios_seguidos=lambda: reinicios,
                                          _reiniciar=mock.Mock(), en_ui=cola.append, _revisar_descargas='repaso')
         self.cola = cola
         with mock.patch.multiple(A, VIGIA_CADA=0.05, **cambios):
@@ -122,6 +123,25 @@ class Vigia(unittest.TestCase):
             texto = self.vigilar(time.monotonic() - 500)
         self.assertNotIn('sin responder', texto)
         self.app._reiniciar.assert_not_called()
+
+    def test_al_despertar_la_hora_aun_no_esta_puesta(self):
+        """29-11-2026: 46 min de suspensión. Al despertar, el vigía miró antes de que Windows pusiera en hora el
+        reloj de la pared, y el monótono (que sí cuenta lo dormido) dijo que la interfaz llevaba 2772 s parada."""
+        real, llamadas = time.monotonic, []
+
+        def monotono():                     # las dos primeras lecturas, antes de dormir; luego, 2768 s más tarde
+            llamadas.append(1)
+            return real() + (2768 if len(llamadas) > 2 else 0)
+        with mock.patch.object(A.time, 'monotonic', monotono):
+            texto = self.vigilar(real())
+        self.assertNotIn('sin responder', texto)
+        self.app._reiniciar.assert_not_called()
+
+    def test_los_reinicios_vuelven_a_contar_tras_una_hora_bien(self):
+        app = types.SimpleNamespace(reinicios=3, _inicio=time.monotonic())
+        self.assertEqual(A.App._reinicios_seguidos(app), 3)
+        app._inicio -= 3601
+        self.assertEqual(A.App._reinicios_seguidos(app), 0)
 
     def test_repasa_descargas(self):
         self.vigilar(time.monotonic(), REPASO_DESCARGAS=0.1)

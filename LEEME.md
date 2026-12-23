@@ -16,6 +16,7 @@ Ordena lo que descargas, limpia Descargas y las capturas viejas, mantiene iguale
   - **Más tarde** (o Esc, o cerrar la ventanita) lo deja en Descargas, en la lista de Pendientes.
   - **Descartar** solo sale si es un duplicado, y lo manda a la Papelera.
 - **Si aceptas guardarlo donde ya está idéntico,** no se crea un «… (2)»: la descarga va a la Papelera y queda anotado en el Historial.
+- **Si el archivo está abierto** en otro programa (el visor de PDF, Word…), no lo deja a medias: te avisa («lo haré en cuanto lo cierres») y lo mueve él solo cuando lo cierres. Si en media hora sigue abierto, se queda en Pendientes. Lo mismo si la versión antigua que va a la Papelera está abierta.
 - **ZIP:** propone descomprimirlo directamente en el destino y mandar el zip a la Papelera.
 - **Nunca mueve nada sin tu clic y nunca borra nada definitivamente.** Lo que quita va a la Papelera de reciclaje.
 - **Si estás a pantalla completa** (un juego, una película), la ventanita espera a que salgas.
@@ -28,6 +29,7 @@ Ordena lo que descargas, limpia Descargas y las capturas viejas, mantiene iguale
 - **Nunca tira nada sin ese aviso.** Si el PC estuvo apagado, primero avisa y lo tira al día siguiente.
 - **En el Historial** cada limpieza tiene su **Deshacer**, que lo devuelve todo a Descargas.
 - **Para salvar algo,** organízalo con «Organizar» o muévelo tú.
+- **Lo que esté abierto** en ese momento se queda para la siguiente vez; lo demás se limpia igual.
 
 ### Revisión semanal (los lunes): resumen y capturas
 
@@ -82,11 +84,15 @@ Contiene `aprendido.txt`, `config.toml` y los datos del programa: el índice, el
   - **Si una pasada fuera a mandar a la papelera más de 20 archivos**, se para y abre una ventana para que elijas: «Recuperarlos» o «Mandarlos a la papelera en todos». Lo que elijas se aplica en la pasada siguiente, que empieza sola.
   - **Si mueves o renombras carpetas a un repo que estás usando**, no pregunta: espera a que el repo lleve 10 minutos quieto y entonces lo mueve también en G: y H:, de una vez.
   - **Si H: no tiene espacio**, lo que no cabe espera a la siguiente pasada y avisa.
+  - **Si un archivo se queda vacío** (0 bytes) en un sitio, no copia la versión vacía (suele ser un fallo) y abre una ventana:
+    - **Lo he vaciado yo:** lo copia vacío a los demás sitios. Cuando vuelvas a escribir en él, se sincroniza como siempre.
+    - **Recuperar el contenido:** vuelve la versión buena de otro sitio; la vacía va a la Papelera.
+    - **Más tarde:** sigue esperando, y en el icono sale «Archivos vacíos por confirmar».
 - **Repos git:** solo van de OneDrive a G: y H:, y solo cuando llevan 10 minutos sin cambios. Lo que cambies dentro de un repo en G: o H: no se trae: se repone el de OneDrive y lo otro va a la papelera.
 - **Lo que no se sincroniza:**
   - los accesos directos de Google (`.gdoc`, `.gsheet`, `.gslides`), `desktop.ini`, `~$…` y temporales;
   - la carpeta `_exportados_docs`, reservada para la fase 4.
-- **Qué hizo la última pasada:** está en `datos\sincro_plan.txt`. Cada pasada con cambios queda en el Historial, y su «Deshacer» recupera lo que esa pasada mandó a la papelera.
+- **Qué hizo la última pasada:** está en `datos\sincro_plan.txt`. Cada pasada con cambios queda en el Historial, y su «Deshacer» recupera lo que esa pasada mandó a la papelera. Si un archivo no se pudo copiar, `datos\registro.log` dice cuál y por qué (se vuelve a intentar en cada pasada).
 
 ### Copias en Word de los Google Docs
 
@@ -114,6 +120,7 @@ Contiene `aprendido.txt`, `config.toml` y los datos del programa: el índice, el
 | Revisión semanal | Abre el resumen y la revisión de capturas cuando quieras, sin esperar al lunes. |
 | Sincronizar ahora | Hace una pasada de sincronización ya. En el menú pone cuándo fue la última. |
 | Borrados por confirmar | Solo aparece si la sincronización se ha parado por un borrado masivo. |
+| Archivos vacíos por confirmar | Solo aparece si un archivo se ha quedado vacío y la sincronización espera a que digas si lo vaciaste tú. |
 | Historial | Todo lo que ha hecho el programa en los últimos 30 días. Marca una fila: **Deshacer** la devuelve como estaba (lo que fue a la Papelera vuelve de allí, salvo que la hayas vaciado) y **Ver archivos** (o doble clic) enseña cada archivo que tocó, con su ruta entera. |
 | Pausar / Reanudar | Durante una hora, o hasta que lo reanudes. En pausa, el icono se pone gris. |
 | Editar lo aprendido | Abre `aprendido.txt`. |
@@ -124,7 +131,7 @@ Contiene `aprendido.txt`, `config.toml` y los datos del programa: el índice, el
 
 ## Si deja de responder
 
-El programa se vigila a sí mismo. Si la ventana o el icono dejan de responder 2 minutos (sin contar cuando el PC está en suspensión), o si se para alguna de sus tareas, **se reinicia solo** y te avisa. Lo apunta en `datos\cuelgues.log`. Además, cada 5 minutos repasa Descargas por si Windows no avisó de alguna descarga.
+El programa se vigila a sí mismo. Si la ventana o el icono dejan de responder 2 minutos (sin contar cuando el PC está en suspensión o hibernando), o si se para alguna de sus tareas, **se reinicia solo** y te avisa. Lo apunta en `datos\cuelgues.log`. Si tuviera que reiniciarse 3 veces seguidas, no lo vuelve a hacer; tras una hora funcionando bien, vuelve a contar desde cero. Además, cada 5 minutos repasa Descargas por si Windows no avisó de alguna descarga.
 
 ## Cómo decide la carpeta
 
@@ -133,10 +140,22 @@ Las pistas van de más fiable a menos:
 1. **`aprendido.txt`:** de qué curso, recurso de Aula Global o web viene la descarga. Cada vez que aceptas, aprende o corrige esto él solo.
    - De las webs que sirven para todo (Drive, Gmail, WhatsApp, claude.ai, ChatGPT…, la lista `webs_genericas` de `config.toml`) no aprende nada.
    - Si de una web guardas cosas en sitios distintos, deja de usarla como pista.
-2. **El contenido:** se compara el título y el texto del PDF con lo que ya tienes en cada carpeta.
-3. **La categoría** (Teoría, Exámenes…) sale de palabras como tema, examen, seminari, pràctica…
+2. **El nombre y el título:** si dicen la asignatura, en el idioma que sea («Resumen Sistemas Operativos», «Object-Oriented Programming») o con sus siglas de 3 letras o más (POO, EDA), esa asignatura va primero.
+3. **El contenido:** se compara el título y el texto del PDF con lo que ya tienes en cada carpeta.
+4. **La categoría** (Teoría, Exámenes…) sale de palabras como tema, examen, seminari, pràctica…
+
+- **Fuera de las asignaturas,** si los archivos de nombre parecido están en una subcarpeta (por ejemplo, los CV en `Curriculum Vitae`), propone esa subcarpeta.
+- **Si ya tienes el archivo idéntico,** propone su misma carpeta y su mismo nombre, salvo que esté dentro de un repo git: el PDF que trae un repo no dice dónde guardar el tuyo.
 
 **Las asignaturas son las carpetas que existan en `1 - Universidad UPF`.** Cuando empiece una nueva, crea su carpeta (o elige «Nueva carpeta…» en «Cambiar…») y el programa ya la conoce.
+
+## Cómo pone el nombre
+
+- **En la uni** sigue unas normas fijas: `2024-25 - Final - Soluciones`, `Tema 03 - …`, `Seminario 2 - Informe`, `Práctica 2 - …`, `Sesión 5 - …`. La teoría de un seminario es `Seminario 6 - Teoria - …`.
+- **El resto** sale del título del PDF o del nombre del archivo, sin lo que no describe el documento: el nombre de la asignatura (también en otro idioma: «Operating Systems» en Sistemes Operatius), su código («26858»), los autores con su NIU («Nombre Apellido (u123456)») y la fecha que Aula Global añade a lo que bajas («P2-20261129» → «P2»).
+- **Si el nombre del archivo ya dice de qué va** («Resumen Sistemas Operativos»), o dice lo mismo que el título y algo más («Mi CV - Versión con foto» frente a «Mi CV»), se queda el nombre.
+- **Lo que acompaña a un examen** (instrucciones, guía de la plataforma, normativa, horario…) va a Exámenes con su propio título, no como «2026-27 - Final». «Recu» cuenta como Recuperación.
+- **«Soluciones»** solo se añade si el nombre o el título lo dicen, o el texto habla claramente de soluciones (no basta con «to be solved»).
 
 ## Editar lo aprendido
 

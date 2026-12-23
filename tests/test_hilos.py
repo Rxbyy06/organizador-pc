@@ -112,17 +112,27 @@ class TkDesdeOtroHilo(unittest.TestCase):
 
 def app_falsa(**kw):
     app = types.SimpleNamespace(cfg=types.SimpleNamespace(dias_aviso=1, aprendido='', archivo=''),
-                                sincro_retenidos=[], en_ui=lambda f: None, pausado=lambda: False,
+                                sincro_retenidos=[], sincro_vaciados=[], en_ui=lambda f: None, pausado=lambda: False,
                                 pendientes=lambda: [], n_revision=lambda: 0, texto_estado=lambda: 'Todo bien')
     app.__dict__.update(kw)
     return app
+
+
+VIVAS = []
+
+
+def bandeja(app):
+    """Una bandeja que vive hasta el final: pystray no da de baja la clase de ventana de un icono que no llegó a
+    mostrarse, y si otro icono reutiliza su dirección de memoria (su id), Windows dice «Esta clase ya existe»."""
+    VIVAS.append(Bandeja(app))
+    return VIVAS[-1]
 
 
 class Icono(unittest.TestCase):
     def test_el_menu_nunca_espera_aunque_el_disco_se_atasque(self):
         atasco = threading.Event()
         app = app_falsa(pendientes=lambda: atasco.wait(30) and [])        # Descargas no contesta
-        b = Bandeja(app)
+        b = bandeja(app)
         t0 = time.monotonic()
         b.actualizar()                                                   # desde cualquier hilo, sin esperar
         textos = [str(item.text) for item in b.icono.menu.items]
@@ -132,8 +142,9 @@ class Icono(unittest.TestCase):
 
     def test_cuenta_y_solo_rehace_el_menu_si_cambia(self):
         filas = [('a.pdf', 0, 10 * 86400), ('b.pdf', 0, 3600)]             # b se va mañana
-        app = app_falsa(pendientes=lambda: filas, n_revision=lambda: 3, sincro_retenidos=[('x', ['H:'])])
-        b = Bandeja(app)
+        app = app_falsa(pendientes=lambda: filas, n_revision=lambda: 3, sincro_retenidos=[('x', ['H:'])],
+                        sincro_vaciados=[('y.txt', 'OneDrive')])
+        b = bandeja(app)
         with mock.patch.object(b.icono, 'update_menu') as rehacer:
             b.refrescar()
             b.refrescar()
@@ -141,10 +152,12 @@ class Icono(unittest.TestCase):
         self.assertEqual(b.estado['pendientes'], 'Pendientes (2)')
         self.assertEqual(b.estado['revision'], 'Revisión semanal (3)')
         self.assertEqual(b.estado['borrados'], 'Borrados por confirmar (1)')
+        self.assertEqual(b.estado['vaciados'], 'Archivos vacíos por confirmar (1)')
+        self.assertIn('Archivos vacíos por confirmar (1)', [str(i.text) for i in b.icono.menu.items if i.visible])
         self.assertIn('1 a la Papelera mañana', b.icono.title)
 
     def test_avisos_largos_se_recortan(self):
-        b = Bandeja(app_falsa())
+        b = bandeja(app_falsa())
         with mock.patch.object(b.icono, 'notify') as notify:
             b.notificar('T' * 100, 'x' * 1000)
         texto, titulo = notify.call_args[0]

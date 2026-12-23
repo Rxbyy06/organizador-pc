@@ -23,7 +23,7 @@ from organizador.config import Config
 from organizador.resumen import DatosResumen, Grupo
 from organizador.ventanas import TablaRutas, VentanaArchivos, VentanaHistorial, VentanaPendientes, existente
 from organizador.ventanas_revision import PanelResumen
-from organizador.ventanas_sincro import VentanaBorrados
+from organizador.ventanas_sincro import VentanaBorrados, VentanaVaciados
 
 SEP = os.sep
 LARGO = 'Apunts del tema 7 - Distribucions de probabilitat contínues i teorema del límit central (versió revisada)'
@@ -106,6 +106,29 @@ class Ventanas(unittest.TestCase):
         with mock.patch('organizador.ventanas_sincro.mostrar_en_explorador') as mostrar:
             tabla._abrir(tabla.t.get_children(carpeta)[0])
         mostrar.assert_called_once_with(ruta)                              # donde aún está: H:
+
+    def test_vaciados_se_confirman(self):
+        decisiones = []
+        self.app.decidir_vaciados = lambda vac, accion: decisiones.append((vac, accion))
+        vac = [(f'U{SEP}Tema 2.pdf', 'H:'), (f'U{SEP}_Planificación{SEP}Tareas pendientes.txt', 'OneDrive')]
+        v = self.abrir(VentanaVaciados, self.app, vac)
+        tabla = self.tablas(v)[0]
+        self.assertEqual([f[1] for f in self.textos(tabla)],
+                         [f'U{SEP}_Planificación{SEP}Tareas pendientes.txt    (vacío en OneDrive)',
+                          f'U{SEP}Tema 2.pdf    (vacío en H:)'])
+        with mock.patch('organizador.ventanas_sincro.mostrar_en_explorador') as mostrar:
+            tabla._abrir(tabla.t.get_children()[1])
+        mostrar.assert_called_once_with(os.path.join(self.tmp, 'H', 'U', 'Tema 2.pdf'))    # donde está vacío
+        boton = next(b for b in self.botones(v) if b.cget('text') == 'Lo he vaciado yo')
+        boton.invoke()
+        self.assertEqual(decisiones, [(vac, 'vaciar')])
+        self.assertFalse(v.winfo_exists())
+
+    def botones(self, w):
+        res = []
+        for h in w.winfo_children():
+            res += ([h] if isinstance(h, ctk.CTkButton) else []) + self.botones(h)
+        return res
 
     def test_pendientes(self):
         os.makedirs(self.cfg.descargas)

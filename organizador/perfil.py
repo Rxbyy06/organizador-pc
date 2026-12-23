@@ -48,6 +48,7 @@ class Perfil:
         self.categorias: dict[tuple[str, str], dict[str, float]] = {}
         self.idf: dict[str, float] = {}
         self.recientes: set[str] = set()
+        self.nombres: dict[str, list[tuple[str, frozenset[str]]]] = {}   # clase → [(carpeta, palabras del nombre)]
         self.listo = False
 
     def construir(self, filas) -> None:
@@ -55,8 +56,11 @@ class Perfil:
         cuentas: dict[str, Counter] = defaultdict(Counter)
         cuentas_cat: dict[tuple[str, str], Counter] = defaultdict(Counter)
         df, n_docs, ultimo = Counter(), 0, defaultdict(float)
+        nombres: dict[str, list[tuple[str, frozenset[str]]]] = defaultdict(list)
         for rel, palabras, mtime in filas:
             clase, cat = clase_de(rel)
+            if del_nombre := frozenset(tokenizar(os.path.splitext(os.path.basename(rel))[0])):
+                nombres[clase].append((os.path.dirname(rel), del_nombre))
             carpetas_intermedias = ' '.join(rel.split(os.sep)[2:-1])
             toks = set(tokenizar(f'{os.path.splitext(os.path.basename(rel))[0]} {carpetas_intermedias} '
                                  f'{palabras or ""}'))
@@ -80,6 +84,7 @@ class Perfil:
         self.categorias = {k: vector(v) for k, v in cuentas_cat.items()}
         hace = time.time() - 120 * 86400
         self.recientes = {c for c, m in ultimo.items() if m > hace}
+        self.nombres = dict(nombres)
         self.listo = True
 
     def _doc(self, tokens: list[str]) -> dict[str, float]:
@@ -107,6 +112,23 @@ class Perfil:
                 p *= 1.15
             res.append((clase, p))
         return sorted(res, key=lambda x: -x[1])
+
+    def subcarpeta(self, clase: str, palabras: list[str], vecinos: int = 5, minimo: float = 0.34) -> str | None:
+        """La subcarpeta de «clase» donde están los archivos de nombre más parecido, si casi todos están en la
+        misma: los CV, en «…\\Curriculum Vitae», no sueltos en la carpeta de la clase. None si no está claro."""
+        a = set(palabras)
+        if not a:
+            return None
+        cercanos = sorted(((len(a & b) / len(a | b), carpeta) for carpeta, b in self.nombres.get(clase, ())),
+                          reverse=True)[:vecinos]
+        votos = Counter()
+        for parecido, carpeta in cercanos:
+            if parecido >= minimo:
+                votos[carpeta] += parecido
+        if not votos:
+            return None
+        carpeta, peso = votos.most_common(1)[0]
+        return carpeta if carpeta != clase and peso >= 0.6 * sum(votos.values()) else None
 
     def tipicas(self, clase: str, n: int = 12) -> set[str]:
         """Las palabras que más distinguen una carpeta (en la uni, el nombre de la asignatura en inglés…)."""

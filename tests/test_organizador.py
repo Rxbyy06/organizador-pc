@@ -11,11 +11,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from organizador import aprendizaje, contenido, origen, zips
 from organizador import sugeridor as S
 from organizador.acciones import Ejecutor
-from organizador.carpetas import EXAMENES, PRACTICAS, SEMINARIOS, TEORIA
+from organizador.carpetas import EJERCICIOS, EXAMENES, PRACTICAS, SEMINARIOS, TEORIA
 from organizador.config import Config
 from organizador.huellas import huella
 from organizador.nombres import limpiar_original, ruta_valida, sanear
-from organizador.perfil import Perfil
+from organizador.perfil import Perfil, tokenizar
 
 
 def senales(limpio='', titulos=(), lineas=(), recurso=''):
@@ -35,6 +35,17 @@ class Nombres(unittest.TestCase):
                          'EXPS resolucion Adaptacion')
         self.assertEqual(limpiar_original('tema0_ca'), 'Tema0 ca')
         self.assertEqual(limpiar_original('apunts (1)'), 'Apunts')
+        self.assertEqual(limpiar_original('P2-20261129'), 'P2')                       # la fecha de Aula Global
+        self.assertEqual(limpiar_original('Practica_2_20261129 (1)'), 'Practica 2')
+        self.assertEqual(limpiar_original('Informe 20261399'), 'Informe 20261399')     # no es una fecha
+        self.assertEqual(limpiar_original('20261129'), '20261129')
+
+    def test_sin_autores(self):
+        self.assertEqual(limpiar_original('Informe_Extra_Seminari_4_(u100001_i_u100002)'), 'Informe Extra Seminari 4')
+        self.assertEqual(limpiar_original('Entrega_u100001_u100002_P3'), 'Entrega P3')
+        self.assertEqual(limpiar_original('Lab 3 de Ana Gil (u100001) and Pau Roca (u100002)'), 'Lab 3')
+        self.assertEqual(limpiar_original('Memòria P1 - u100001, u100002 y u100003'), 'Memòria P1')
+        self.assertEqual(limpiar_original('Menu100001'), 'Menu100001')
 
     def test_ruta_valida(self):
         self.assertIsNone(ruta_valida(r'C:\a\b.pdf'))
@@ -127,6 +138,57 @@ class Normas(unittest.TestCase):
         self.assertEqual(S._sin_frase('Àlgebra', 'Àlgebra Lineal'), 'Àlgebra')          # una palabra suelta, no
 
 
+    # Casos reales de noviembre y diciembre de 2026 (con nombres y NIU inventados).
+    def test_autores_fuera(self):
+        s = senales('Informe Extra Seminari 4 Sistemes Operatius',
+                    ['Ana Pérez Gil (u100001) i Joan Puig Serra (u100002) Informe Extra Seminari 4 Sistemes Operatius'])
+        self.assertEqual(S.componer_nombre(SEMINARIOS, s, [], 'Sistemes Operatius'), 'Seminario 4 - Informe Extra')
+
+    def test_titulo_que_es_la_asignatura_en_otro_idioma(self):
+        so, poo = 'Sistemes Operatius', 'Programació Orientada a Objectes'
+        s = senales('T09', ['Operating systems', 'Lecture 9: Busy waiting, condition variables, semaphores'])
+        self.assertEqual(S.componer_nombre(TEORIA, s, [], so), 'Tema 9 - Busy waiting, condition variables, semaphores')
+        s = senales('session08', ['Session 8 – Problem solving 26858 – Object Oriented Programming'])
+        self.assertEqual(S.componer_nombre(TEORIA, s, [], poo), 'Sesión 8 - Problem solving')
+        s = senales('sessio05 2', ['Object-Oriented Programming', 'Parameters, Pointers and Dynamic Memory'])
+        self.assertEqual(S.componer_nombre(TEORIA, s, [], poo), 'Sesión 5 - Parameters, Pointers and Dynamic Memory')
+        s = senales('session09', ['Jutge.org – Exam Platform Guide', 'Purpose of this guide'])
+        self.assertEqual(S.componer_nombre(TEORIA, s, [], poo), 'Sesión 9 - Exam Platform Guide')
+        self.assertTrue(S.es_la_asignatura('Programación Orientada a Objetos', poo))
+        self.assertFalse(S.es_la_asignatura('Introduction to operating systems', so))   # dice algo más
+        self.assertFalse(S.es_la_asignatura('Problems', 'Probabilitat'))                 # una palabra: no
+        self.assertEqual(S._sin_frase('Problem solving Object Oriented Programming', poo), 'Problem solving')
+
+    def test_el_nombre_ya_dice_de_que_va(self):
+        s = senales('Resumen Sistemas Operativos', ['Sistemas Operativos', 'Presentación de la asignatura'],
+                    ['Sistemas Operativos', 'Apuntes de teoría · Curso 2026-2027'])
+        self.assertEqual(S.componer_nombre(TEORIA, s, [], 'Sistemes Operatius'), 'Resumen Sistemas Operativos')
+        s = senales('Exercises week 10', ['Week 10 - Advanced files'],          # «to be solved»: no son soluciones
+                    ['Week 10 - Advanced files', 'The following exercises are to be solved in C by using the functions'])
+        self.assertEqual(S.componer_nombre(EJERCICIOS, s, [], 'Sistemes Operatius'), 'Week 10 - Advanced files')
+        self.assertEqual(S.elegir_titulo(senales('CV Nom Cognom - Colònies amb foto', ['CV Nom Cognom', 'Contacte'])),
+                         'CV Nom Cognom - Colònies amb foto')
+        self.assertEqual(S.elegir_titulo(senales('Derivades parcials v2 final', ['Derivades parcials'])),
+                         'Derivades parcials')                                     # una versión no es un tema
+
+    def test_lo_que_acompana_al_examen(self):
+        s = senales('instruccion', ['MANUAL DE INSTRUCCIONES DEL EXAMEN'],
+                    ['MANUAL DE INSTRUCCIONES DEL', 'EXAMEN', '1. Fecha, horario y ubicación'])
+        self.assertEqual(S.componer_nombre(EXAMENES, s, [], 'X', 1), 'Manual de instrucciones del examen')
+        s = senales('Examen final 2025', ['Examen final'], ["Instruccions: respon a l'espai indicat"])
+        self.assertEqual(S.componer_nombre(EXAMENES, s, [], 'X', 1), '2025-26 - Final')    # el examen, sí
+        recu = 'Recu 2020 Programació orientada a Objectes (enunciats)'
+        self.assertEqual(S.deducir_categoria(recu, '', origen.Origen(), None), EXAMENES)
+        self.assertEqual(S.componer_nombre(EXAMENES, senales(recu), [], 'X', 1), '2019-20 - Recuperación')
+
+    def test_teoria_del_seminario(self):
+        s = senales('s6 theory ca', ['Seminari 6 — Teoria: Crides al sistema i planificador, un repàs'])
+        self.assertEqual(S.componer_nombre(SEMINARIOS, s, [], 'Sistemes Operatius'),
+                         'Seminario 6 - Teoria - Crides al sistema i planificador, un repàs')
+        s = senales('Seminar 3-1', ['Seminar 3 - Signal handling'])
+        self.assertEqual(S.componer_nombre(SEMINARIOS, s, [], 'Sistemes Operatius'), 'Seminario 3 - Signal handling')
+
+
 class Zips(unittest.TestCase):
     def test_nombres_y_estructura(self):
         with tempfile.TemporaryDirectory() as d:
@@ -157,6 +219,70 @@ class Zips(unittest.TestCase):
             s = sg.sugerir(ruta)
             self.assertEqual(sg.nombre_para(s, practicas), 'Práctica 2')
             self.assertEqual(sg.nombre_para(s, os.path.join(d, 'O', 'Otra')), 'P2')     # fuera de la uni, tal cual
+
+
+class Carpetas(unittest.TestCase):
+    """Dónde va: la asignatura que dice el nombre, la subcarpeta de los de nombre parecido y nunca dentro de un repo."""
+    POO = os.path.join('U', '2n - T1 - Programació Orientada a Objectes')
+    DA = os.path.join('U', "2n - T1 - Disseny d'Algorismes")
+    MAT = os.path.join('U', '_Matrícula y planificación')
+
+    def montar(self, d, filas):
+        cfg = Config(descargas=os.path.join(d, 'D'), onedrive=os.path.join(d, 'O'), universidad='U', datos=d)
+        for rel, _, _ in filas:
+            os.makedirs(os.path.join(cfg.onedrive, os.path.dirname(rel)), exist_ok=True)
+        perfil = Perfil()
+        perfil.construir(filas)
+        return cfg, S.Sugeridor(cfg, types.SimpleNamespace(buscar=lambda claves: []), None, perfil)
+
+    def asignaturas(self, d):
+        return self.montar(d, [
+            (os.path.join(self.POO, '1 - Teoría', 'Sesión 1.pdf'), 'classes objects inheritance polymorphism exam', 0),
+            (os.path.join(self.DA, '1 - Teoría', 'Tema 1.pdf'), 'algorithms recursion sorting graphs complexity exam', 0)])
+
+    def test_el_nombre_dice_la_asignatura(self):
+        """«Final 2018 Programació Orientada a Objectes» fue a Disseny d'Algorismes (8-12-2026)."""
+        with tempfile.TemporaryDirectory() as d:
+            cfg, sg = self.asignaturas(d)
+            texto = tokenizar('exam recursion sorting classes')                # se parece más a lo de DA
+            self.assertEqual(sg._donde(origen.Origen(), texto, senales('Examen 2018'))[0],
+                             os.path.join(cfg.onedrive, self.DA))
+            for s in (senales('Final 2018 Programació Orientada a Objectes (enunciats)'),
+                      senales('Ejercicio 1 Clase 7 POO'),                           # por las siglas
+                      senales('exam', ['Object-Oriented Programming'])):            # en otro idioma, en el título
+                carpeta, motivo, _ = sg._donde(origen.Origen(), texto, s)
+                self.assertEqual(carpeta, os.path.join(cfg.onedrive, self.POO), s)
+                self.assertIn('el nombre dice la asignatura', motivo)
+
+    def test_subcarpeta_de_los_parecidos(self):
+        with tempfile.TemporaryDirectory() as d:
+            cv = os.path.join(self.MAT, 'Curriculum Vitae')
+            cfg, sg = self.montar(d, [
+                (os.path.join(cv, 'CV Nom Cognom - Colònies sense foto.docx'), 'contacte experiencia', 0),
+                (os.path.join(cv, 'CV Nom Cognom - Informàtica amb foto.docx'), 'contacte experiencia', 0),
+                (os.path.join(self.MAT, 'Impreso de matrícula 2025-26.pdf'), 'matricula import', 0),
+                (os.path.join(self.MAT, 'Resguard Matrícula A1.pdf'), 'matricula resguard', 0)])
+            carpeta, motivo, _ = sg._donde(origen.Origen(), tokenizar('contacte experiencia'),
+                                           senales('CV Nom Cognom - Colònies amb foto'))
+            self.assertEqual(carpeta, os.path.join(cfg.onedrive, cv))
+            carpeta, _, _ = sg._donde(origen.Origen(), tokenizar('matricula resguard'), senales('Resguard Matrícula C1'))
+            self.assertEqual(carpeta, os.path.join(cfg.onedrive, self.MAT))      # los parecidos están sueltos
+
+    def test_no_se_mete_en_un_repo_por_un_duplicado(self):
+        """Un PDF idéntico al que trae un repo clonado (egos-2000, noviembre de 2026) no va dentro del repo."""
+        with tempfile.TemporaryDirectory() as d:
+            cfg, sg = self.asignaturas(d)
+            repo = os.path.join(cfg.onedrive, self.POO, '4 - Prácticas', 'repo')
+            os.makedirs(os.path.join(repo, '.git'))
+            os.makedirs(os.path.join(repo, 'docs'))
+            teoria = os.path.join(cfg.onedrive, self.POO, '1 - Teoría')
+            s = types.SimpleNamespace(es_zip=False, carpeta=teoria, nombre='Guía', motivo='', seguro=False,
+                                      duplicados=[S.Aviso('identico', '', os.path.join(repo, 'docs', 'guia.pdf'))])
+            sg.junto_al_duplicado(s)
+            self.assertEqual((s.carpeta, s.nombre), (teoria, 'Guía'))
+            s.duplicados = [S.Aviso('identico', '', os.path.join(teoria, 'Guía de la plataforma.pdf'))]
+            sg.junto_al_duplicado(s)
+            self.assertEqual((s.carpeta, s.nombre), (teoria, 'Guía de la plataforma'))
 
 
 class Aprendido(unittest.TestCase):

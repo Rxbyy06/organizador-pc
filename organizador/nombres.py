@@ -47,13 +47,36 @@ def partir_ext(nombre: str) -> tuple[str, str]:
 _FECHA_HORA = re.compile(r'[_\s.-]*\d{1,2}[._-]\d{1,2}[._-]\d{2,4}(?:[._-]\d{1,2}){2,4}(?:[._-]\d{1,3})?(?!\d)')
 
 
+# El NIU de la UPF («u123456»), solo o con el nombre delante: «Nom Cognom Cognom (u123456) i Nom Cognom (u654321)»,
+# «(u123456 i u654321)», «u123456_u654321». Lo que identifica a los autores no describe el documento.
+_NIU = r'(?<![A-Za-z0-9])u\d{6}(?!\d)'
+_Y = r'\s*(?:,|&|/|\bi\b|\by\b|\band\b)\s*'
+_PERSONA = r"(?:[A-ZÀ-ÖØ-Þ][\w'’.-]*\s+){0,3}[A-ZÀ-ÖØ-Þ][\w'’.-]*\s*\(\s*" + _NIU + r'\s*\)'
+_AUTORES = re.compile(rf'{_PERSONA}(?:{_Y}{_PERSONA})*|\(\s*{_NIU}(?:{_Y}{_NIU})*\s*\)|{_NIU}(?:(?:{_Y}|[\s_-]+){_NIU})*')
+# Aula Global pone la fecha de descarga al final de las carpetas que baja en un zip: «P2-20261129».
+_SUFIJO_FECHA = re.compile(r'[-_ ]?20\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$')
+
+
+def sin_autores(s: str) -> str:
+    """Quita los NIU de la UPF y el nombre de quien los lleva: «Informe (u123456 i u654321)» → «Informe»."""
+    if not re.search(_NIU, s):
+        return s
+    s = _AUTORES.sub(' ', s)
+    s = re.sub(r'\(\s*\)', ' ', s)
+    s = re.sub(r'\s+', ' ', s).strip(' -–_,;:')
+    return re.sub(r'(?i)\s+(de|by|per|por|of|from)$', '', s)          # «Lab 3 de [autores]»
+
+
 def limpiar_original(base: str) -> str:
-    """Hace legible un nombre de descarga: quita ids, marcas de tiempo y guiones bajos."""
+    """Hace legible un nombre de descarga: quita ids, marcas de tiempo, autores y guiones bajos."""
     s = nfc(base)
     s = _FECHA_HORA.sub('', s)
-    s = re.sub(r'^\d{3,}[_\s-]+', '', s)              # «1456_…»
     s = re.sub(r'\s*\((\d{1,2})\)$', '', s)            # «archivo (1)» de descargas repetidas
+    if (m := _SUFIJO_FECHA.search(s)) and s[:m.start()].strip(' ._-'):
+        s = s[:m.start()]
+    s = re.sub(r'^\d{3,}[_\s-]+', '', s)              # «1456_…»
     s = re.sub(r'[_]+', ' ', s)
+    s = sin_autores(s)
     s = re.sub(r'(?<=[a-z])(?=[A-Z][a-z])', ' ', s)    # camelCase
     s = re.sub(r'\s+', ' ', s).strip(' .-')
     return capitalizar(s)
